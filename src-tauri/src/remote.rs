@@ -452,6 +452,9 @@ async fn handle(
                     artists,
                     album,
                     duration: duration.filter(|d| *d > 0.0),
+                    // The phone sends whatever is playing, not a typed-in search, so the lyrics are
+                    // looked up by video id: same answer the desktop's own panel gets.
+                    searched: false,
                 },
                 None,
             )
