@@ -3988,6 +3988,8 @@ pub async fn remote_new_pairing_code(state: St<'_>) -> Result<serde_json::Value,
 pub async fn remote_revoke_device(state: St<'_>, id: usize) -> Result<serde_json::Value, String> {
     crate::remote::revoke_device(id, &state.db);
     Ok(crate::remote::status(&state.db))
+}
+
 // The karaoke commands below are async so they stay off the main thread, and anything that
 // touches the disk runs in `spawn_blocking`. The ones whose return type is not a `Result` take an
 // owned `AppHandle` instead of `State<'_>`, which an async command may only borrow when it returns
