@@ -57,8 +57,6 @@
 		THEMES,
 		FONTS,
 		theme,
-		appearance,
-		setAppearance,
 		custom,
 		effective,
 		applyTheme,
