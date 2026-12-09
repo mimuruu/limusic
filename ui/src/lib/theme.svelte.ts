@@ -15,14 +15,16 @@
 
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { logUi } from './errlog';
-import { hexToHsv, isLight } from './color';
+import { hexToHsv, hexToOklch, isLight } from './color';
 import { artworkAccent, toAccent, warmAccent } from './artcolor';
 import {
 	allowFontFile,
 	getMatugenTheme,
+	linkSyncLook,
 	onMatugenThemeChanged,
 	startMatugenWatcher,
-	stopMatugenWatcher
+	stopMatugenWatcher,
+	type LinkLook
 } from './api';
 
 export type ThemeId =
@@ -32,7 +34,8 @@ export type ThemeId =
 	| 'caffeine'
 	| 'neon'
 	| 'breeze'
-	| 'amoled';
+	| 'amoled'
+	| 'material';
 
 // `color` is just the picker swatch.
 type Theme = { id: ThemeId; label: string; color: string };
@@ -44,7 +47,8 @@ export const THEMES: Theme[] = [
 	{ id: 'caffeine', label: 'Caffeine', color: 'oklch(0.4341 0.0392 41.9938)' },
 	{ id: 'neon', label: 'Neon', color: 'oklch(0.6726 0.2904 341.4084)' },
 	{ id: 'breeze', label: 'Breeze', color: 'oklch(0.7227 0.1920 149.5793)' },
-	{ id: 'amoled', label: 'AMOLED', color: 'oklch(0 0 0)' }
+	{ id: 'amoled', label: 'AMOLED', color: 'oklch(0 0 0)' },
+	{ id: 'material', label: 'Material You', color: 'oklch(0.4955 0.1305 293.7091)' }
 ];
 
 // A removed accent preset falls back to the default palette, carrying its colour over as a custom
@@ -65,6 +69,7 @@ export const FONTS: { label: string; value: string }[] = [
 	{ label: 'Montserrat', value: "'Montserrat Variable', sans-serif" },
 	{ label: 'Outfit', value: "'Outfit Variable', sans-serif" },
 	{ label: 'DM Sans', value: "'DM Sans Variable', sans-serif" },
+	{ label: 'Google Sans', value: "'Google Sans Variable', sans-serif" },
 	{ label: 'System', value: 'ui-sans-serif, system-ui, sans-serif' }
 ];
 
@@ -88,6 +93,7 @@ const PALETTE_CLASSES = THEMES.map((t) => `theme-${t.id}`);
 const TINT_CLASS = 'art-tint';
 const MATUGEN_STYLE_ID = 'limusic-matugen';
 const ACCENT_VARS = ['--primary', '--primary-foreground', '--accent', '--accent-foreground'];
+const M3_SEED_VARS = ['--m3-seed-h', '--m3-c'];
 const CUSTOM_VARS = ['--hue', '--radius', '--font-sans', '--font-heading'];
 // Same two neutrals the preset accent themes pick between.
 const ON_DARK = 'oklch(0.985 0 0)';
@@ -103,6 +109,15 @@ export const custom = $state<Custom>({
 	fontHeading: null,
 	fontFiles: []
 });
+
+/** Enhanced lyrics' tuning (#591), what each reset icon in its settings card puts back. */
+export const LYRICS_DEFAULTS = {
+	enhancedLyricsLineSync: false,
+	lyricsAnim: 'bounce' as LyricsAnim,
+	lyricsStyle: 'feather' as LyricsStyle,
+	lyricsAnimStrength: 100,
+	lyricsGlow: 50
+};
 
 /**
  * Looks the UI reads directly rather than through a CSS token. Same store and same reasoning as
@@ -123,6 +138,15 @@ export const appearance = $state({
 	 *  `stagePlayer` flipped: that one was saved as `false` for everyone, so a new default would
 	 *  never have reached them. */
 	classicPlayer: false,
+	/** The new layout's lyric line under the cover. Off, the title sits where it did before the
+	 *  line existed, and the song's lyrics are only fetched when a lyrics view asks. */
+	coverLyric: true,
+	/** The new layout's line under the cover reads in its romanization instead of the original
+	 *  script. Apart from the lyrics tab's Romanized switch: that one adds a reading under each line,
+	 *  this one swaps a line that only has room for one. */
+	coverLyricRomanized: false,
+	/** The new layout's album and release year after the artists (#664). */
+	playerAlbum: true,
 	/**
 	 * The now-playing view carries queue and lyrics itself, as tabs, and the player bar's two
 	 * buttons switch between them while it's open. Off, those buttons only ever open the floating
@@ -140,8 +164,22 @@ export const appearance = $state({
 	theaterLyrics: true,
 	theaterQueue: false,
 	/** Derive the whole palette from Matugen. Off by default. */
-	matugen: false
+	matugen: false,
+	/** Theater mode: a small clock in a top corner, for a screen that hides the system clock. */
+	theaterClock: false,
+	theaterClockSide: 'right' as 'left' | 'right',
+	theaterClockFormat: 'auto' as 'auto' | '12' | '24',
+	enhancedLyrics: false,
+	...LYRICS_DEFAULTS,
+	/** Lyrics highlight the whole line as it is sung instead of sweeping word by word. For anyone
+	 *  who reads better without the words lighting up one at a time, whatever the style above. */
+	lyricsWholeLine: false
 });
+
+export type LyricsAnim = 'bounce' | 'float' | 'wave' | 'pop' | 'slide' | 'none';
+export type LyricsStyle = 'feather' | 'accent' | 'crisp' | 'word';
+export const LYRICS_ANIMS: LyricsAnim[] = ['bounce', 'float', 'wave', 'pop', 'slide', 'none'];
+export const LYRICS_STYLES: LyricsStyle[] = ['feather', 'accent', 'crisp', 'word'];
 
 export function setAppearance(patch: Partial<typeof appearance>): void {
 	Object.assign(appearance, patch);
@@ -203,10 +241,28 @@ export function readBack(): void {
 /** Text colour for an accent fill. Also used by `ThemeMock`, which mirrors `apply` on a leaf. */
 export const onAccent = (color: string) => (isLight(color) ? ON_LIGHT : ON_DARK);
 
+export function m3Seed(color: string | null): { h: string; c: string } | null {
+	const ok = color ? hexToOklch(color) : null;
+	if (!ok) return null;
+	return {
+		h: ok.h.toFixed(1),
+		c: Math.min(1.35, Math.max(0.15, ok.c / 0.1305)).toFixed(3)
+	};
+}
+
 /** Write the accent quartet as inline vars on <html>, foreground picked for legibility on it. */
 function setAccentVars(color: string): void {
-	const fg = onAccent(color);
 	const root = document.documentElement;
+	if (theme.id === 'material') {
+		const seed = m3Seed(color);
+		if (seed) {
+			root.style.setProperty('--m3-seed-h', seed.h);
+			root.style.setProperty('--m3-c', seed.c);
+			if (custom.hue === null) root.style.setProperty('--hue', seed.h);
+		}
+		return;
+	}
+	const fg = onAccent(color);
 	root.style.setProperty('--primary', color);
 	root.style.setProperty('--primary-foreground', fg);
 	root.style.setProperty('--accent', color);
@@ -218,7 +274,9 @@ function apply(): void {
 	const root = document.documentElement;
 	// Reset first, so switching palettes (or clearing a custom override) never leaves the previous
 	// choice's inline vars or class behind.
-	[...ACCENT_VARS, ...CUSTOM_VARS, '--art-h'].forEach((v) => root.style.removeProperty(v));
+	[...ACCENT_VARS, ...M3_SEED_VARS, ...CUSTOM_VARS, '--art-h'].forEach((v) =>
+		root.style.removeProperty(v)
+	);
 	root.classList.remove(...PALETTE_CLASSES, TINT_CLASS);
 	root.classList.add(`theme-${t.id}`); // 'default' has no rule: :root/.dark are its tokens
 
@@ -226,7 +284,9 @@ function apply(): void {
 	if (custom.accent && !appearance.matugen) setAccentVars(custom.accent);
 	// Last, so the artwork wins while it's on and the user's own theme is back the moment it isn't.
 	if (art) setArtVars(art);
-	if (custom.hue !== null) root.style.setProperty('--hue', String(custom.hue));
+	if (custom.hue !== null && !(art && theme.id === 'material')) {
+		root.style.setProperty('--hue', String(custom.hue));
+	}
 	if (custom.radius !== null) root.style.setProperty('--radius', `${custom.radius}rem`);
 	if (custom.fontSans) root.style.setProperty('--font-sans', custom.fontSans);
 	if (custom.fontHeading) root.style.setProperty('--font-heading', custom.fontHeading);
@@ -238,6 +298,7 @@ export function applyTheme(id: ThemeId): void {
 	theme.id = THEMES.some((t) => t.id === id) ? id : THEMES[0].id;
 	apply();
 	localStorage.setItem(KEY, theme.id);
+	pushLook(true);
 }
 
 const persist = () => localStorage.setItem(CUSTOM_KEY, JSON.stringify(custom));
@@ -246,6 +307,60 @@ export function setCustom(patch: Partial<Custom>): void {
 	Object.assign(custom, patch);
 	apply();
 	persist();
+	pushLook(true);
+}
+
+// --- Linked devices (src-tauri/src/devicelink/sync.rs) -----------------------------------------
+// With "Match my other devices" on, the look travels between linked devices: the preset, the
+// custom accent, hue and roundness, and the bundled fonts by the label both apps show. Font files
+// stay on their own device, so one of them goes as null (the theme's own).
+
+const HEX = /^#[0-9a-f]{6}$/i;
+const fontLabel = (value: string | null) => FONTS.find((f) => f.value === value)?.label ?? null;
+
+/** The look as linked devices share it. Radius travels in px, the phone's unit. */
+export function linkLook(): LinkLook {
+	return {
+		theme: theme.id,
+		accent: custom.accent && HEX.test(custom.accent) ? custom.accent.toLowerCase() : null,
+		hue: custom.hue,
+		radius_px: custom.radius === null ? null : custom.radius * 16,
+		font_body: fontLabel(custom.fontSans),
+		font_heading: fontLabel(custom.fontHeading)
+	};
+}
+
+let lookPush: ReturnType<typeof setTimeout> | undefined;
+/**
+ * Tell the link what the look is. `user`: changed here by hand, so the link stamps and sends it,
+ * once a dragged slider settles. Otherwise (startup, a look applied from another device) it is only
+ * kept for the next device that says hello.
+ */
+export function pushLook(user = false): void {
+	clearTimeout(lookPush);
+	const send = () => linkSyncLook(linkLook(), user).catch(() => {});
+	if (user) lookPush = setTimeout(send, 500);
+	else send();
+}
+
+/** Another device's look, newer than ours. An unknown theme or font keeps ours; font files stay. */
+export function applyLinkedLook(look: Partial<LinkLook>): void {
+	if (THEMES.some((t) => t.id === look.theme)) theme.id = look.theme as ThemeId;
+	const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+	const font = (label: unknown, mine: string | null) =>
+		typeof label === 'string' ? (FONTS.find((f) => f.label === label)?.value ?? mine) : null;
+	const px = num(look.radius_px);
+	Object.assign(custom, {
+		accent: typeof look.accent === 'string' && HEX.test(look.accent) ? look.accent.toLowerCase() : null,
+		hue: num(look.hue),
+		radius: px === null ? null : px / 16,
+		fontSans: font(look.font_body, custom.fontSans),
+		fontHeading: font(look.font_heading, custom.fontHeading)
+	});
+	apply();
+	localStorage.setItem(KEY, theme.id);
+	persist();
+	pushLook();
 }
 
 /** Drops the overrides. Loaded font *files* stay: they're assets, not a setting. */
@@ -414,6 +529,15 @@ export function setUiVisible(visible: boolean): void {
  * frozen into the cache at decode time (#137).
  */
 function setArtVars(c: { h: number; hex: string }): void {
+	if (theme.id === 'material') {
+		const seed = m3Seed(c.hex);
+		if (seed) {
+			document.documentElement.style.setProperty('--m3-seed-h', seed.h);
+			document.documentElement.style.setProperty('--m3-c', seed.c);
+			document.documentElement.style.setProperty('--hue', seed.h);
+		}
+		return;
+	}
 	// AMOLED stays black in light mode (layout.css), so the tint and the accent band stay dark too.
 	setAccentVars(toAccent(c.hex, darkMode || theme.id === 'amoled'));
 	document.documentElement.style.setProperty('--art-h', c.h.toFixed(1));
@@ -530,15 +654,35 @@ export function initTheme(): void {
 			'blurPlaylistHeader',
 			'nowPlayingPill',
 			'classicPlayer',
+			'coverLyric',
+			'coverLyricRomanized',
+			'playerAlbum',
 			'tabbedPlayer',
 			'openPlayerOnPlay',
 			'emptyClickTogglesPlayer',
 			'artworkAccent',
 			'theaterLyrics',
 			'theaterQueue',
-			'matugen'
+			'matugen',
+			'theaterClock',
+			'enhancedLyrics',
+			'enhancedLyricsLineSync',
+			'lyricsWholeLine'
 		] as const) {
 			if (typeof saved?.[k] === 'boolean') appearance[k] = saved[k];
+		}
+		// Not booleans, so they are not in the list above: one value each, checked on its own.
+		if (saved?.theaterClockSide === 'left' || saved?.theaterClockSide === 'right')
+			appearance.theaterClockSide = saved.theaterClockSide;
+		if (['auto', '12', '24'].includes(saved?.theaterClockFormat))
+			appearance.theaterClockFormat = saved.theaterClockFormat;
+		if (LYRICS_ANIMS.includes(saved?.lyricsAnim)) appearance.lyricsAnim = saved.lyricsAnim;
+		if (LYRICS_STYLES.includes(saved?.lyricsStyle)) appearance.lyricsStyle = saved.lyricsStyle;
+		if (typeof saved?.lyricsAnimStrength === 'number') {
+			appearance.lyricsAnimStrength = Math.min(200, Math.max(25, saved.lyricsAnimStrength));
+		}
+		if (typeof saved?.lyricsGlow === 'number') {
+			appearance.lyricsGlow = Math.min(100, Math.max(0, saved.lyricsGlow));
 		}
 	} catch {
 		// unparseable — keep the defaults

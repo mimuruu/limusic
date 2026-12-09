@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "limusic",
-  "version": "1.4.0-rc.3",
+  "version": "1.6.0-rc.2",
   "identifier": "com.limusic.desktop",
   "build": {
     "frontendDist": "../ui/build",
@@ -16,7 +16,7 @@
         "title": "Limusic",
         "width": 1200,
         "height": 800,
-        "minWidth": 900,
+        "minWidth": 640,
         "minHeight": 620,
         "resizable": true,
         "fullscreen": false,
@@ -54,15 +54,27 @@
     },
     "linux": {
       "deb": {
+        "desktopTemplate": "limusic.desktop",
         "depends": ["libwebkit2gtk-4.1-0", "libmpv2", "libc6 (>= 2.39)"]
       },
       "rpm": {
-        "depends": ["libappindicator-gtk3", "mpv-libs"]
+        "desktopTemplate": "limusic.desktop",
+        "depends": [
+          "libappindicator-gtk3",
+          "mpv-libs",
+          "libssl.so.3()(64bit)",
+          "libcrypto.so.3()(64bit)"
+        ]
       }
     }
   },
   "plugins": {
     "_comment_updater": "This fork keeps upstream's endpoint so `cargo tauri build` stays a stock config change, but ships with the update banner OFF (see the `update_banner` setting, which this fork writes on first run). Upstream's endpoint offers a build WITHOUT the Phone remote, and accepting it silently replaces this one with a binary missing the feature - that is exactly what happened once. Do not turn the banner back on unless this fork publishes its own releases and its own signing key.",
+    "deep-link": {
+      "desktop": {
+        "schemes": ["limusic"]
+      }
+    },
     "updater": {
       "endpoints": [
         "https://github.com/SimoHypers/limusic/releases/latest/download/latest.json"
